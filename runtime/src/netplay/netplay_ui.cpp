@@ -2142,8 +2142,8 @@ void DrawModsTab(const Canvas& c) {
 // play keeps the game's own rules. Then, where this build has it (Windows and Linux), Bluetooth
 // passthrough (bt_passthrough.h): its Auto / On / Off, and Pair Wii Remotes while it is in use. Cursor
 // rows: one each.
-constexpr int kGameplayTime = 1, kGameplayLives = 2, kGameplayPowerUp = 3;
-constexpr int kGameplayCheat = kTouchToggle ? 4 : -1, kGameplayBase = kTouchToggle ? 4 : 3;
+constexpr int kGameplayTime = 1, kGameplayLives = 2, kGameplayPowerUp = 3, kGameplayFullSave = 4;
+constexpr int kGameplayCheat = kTouchToggle ? 5 : -1, kGameplayBase = kTouchToggle ? 5 : 4;
 
 int GameplayBt() {
     return BtPassthrough::GetStatus().available ? kGameplayBase + 1 : -1;
@@ -2309,6 +2309,7 @@ void DrawGameplayTab(const Canvas& c) {
         AddHitEvent(kColX1 - kArrowW / 2, y, kArrowW + 8, rows.step - 2, kGameplayPowerUp, kEvRight);
         AddHit(kColX, y, kColW - 2 * kArrowW - 8, rows.step - 2, kGameplayPowerUp);
     }
+    rows.AddToggle("Full Save", RuntimeConfigFile::FullSave(), kGameplayFullSave);
     if (kGameplayCheat > 0) {
         rows.AddToggle("Cheat Button", RuntimeConfigFile::CheatButton(), kGameplayCheat);
     }
@@ -2323,6 +2324,7 @@ void DrawGameplayTab(const Canvas& c) {
     const bool pressed = g_powerUpGivenAt >= 0 && g_ui.frame - g_powerUpGivenAt < 180;
     const char* note = row == kGameplayTime    ? "The course timer stands still: take your time."
                        : row == kGameplayLives ? "A miss costs no life."
+                       : row == kGameplayFullSave ? "The world map's menu saves in full and play goes on, in place of Quick Save."
                        : row == kGameplayCheat ? "An on-screen button that gives you the Power-Up."
                        : row == btRow ? "Real Wii Remotes through a USB Bluetooth adapter, speaker included. Takes effect after a restart."
                        : row == pairRow ? "Then press the red SYNC button on each Wii Remote."
@@ -3026,6 +3028,8 @@ void HandleSettingsInput(bool left, bool right, bool up, bool down, bool confirm
             RuntimeConfigFile::SetPowerUp(static_cast<uint32_t>(g_powerUpChoice));
         } else if (confirm && cursor == kGameplayPowerUp) {
             AskCheat(CheatAsk::PowerUp);
+        } else if ((confirm || left || right) && cursor == kGameplayFullSave) {
+            RuntimeConfigFile::SetFullSave(!RuntimeConfigFile::FullSave());
         } else if ((confirm || left || right) && cursor == kGameplayCheat) {
             RuntimeConfigFile::SetCheatButton(!RuntimeConfigFile::CheatButton());
         }

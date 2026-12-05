@@ -60,6 +60,7 @@ struct RuntimeUserConfig {
     std::optional<std::string> language;  // NSMBW: [game] language, "en" "es" "fr" (the USA disc's) or "it"
     std::optional<bool> noTimeLimit;      // NSMBW: [game] no_time_limit, the course timer stands still
     std::optional<bool> infiniteLives;    // NSMBW: [game] infinite_lives, a miss costs no life
+    std::optional<bool> fullSave;         // NSMBW: [game] full_save, the world map's + menu saves in full
     std::optional<uint32_t> powerUp;      // NSMBW: [game] power_up, the Power-Up picked (GameplayOptions)
     std::optional<bool> cheatButton;      // NSMBW: [game] cheat_button, Android's on-screen Cheat button
     // NSMBW: [game] file1_character..file3_character, P1's character on each save file (the file
@@ -682,6 +683,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
     config.noTimeLimit = FindConfigValue<bool>(document, "game", "no_time_limit");
     config.infiniteLives = FindConfigValue<bool>(document, "game", "infinite_lives");
+    config.fullSave = FindConfigValue<bool>(document, "game", "full_save");
     config.powerUp = FindConfigUint(document, "game", "power_up");
     config.cheatButton = FindConfigValue<bool>(document, "game", "cheat_button");
     for (size_t file = 0; file < config.fileCharacters.size(); ++file) {
@@ -1010,6 +1012,17 @@ inline bool InfiniteLives() {
 inline bool SetInfiniteLives(bool value) {
     Mutable().infiniteLives = value;
     return WriteSetting("game", "infinite_lives", value ? "true" : "false");
+}
+
+// The world map's + menu: Save (a full save, the game goes on) in place of Quick Save before the
+// final boss is beaten (hle/wm_full_save.cpp). On unless turned off.
+inline bool FullSave() {
+    return Get().fullSave.value_or(true);
+}
+
+inline bool SetFullSave(bool value) {
+    Mutable().fullSave = value;
+    return WriteSetting("game", "full_save", value ? "true" : "false");
 }
 
 // The Gameplay tab's Power-Up (the list in GameplayOptions); the Fire Flower until one is picked.
