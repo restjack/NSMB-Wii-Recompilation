@@ -36,6 +36,10 @@ Kind KindForName(const char* gamepadName);
 // Classification of the SDL gamepad currently assigned to a game port.
 Kind KindForPort(uint32_t port);
 const char* KindLabel(Kind kind);
+// SDL calls a remote "Nintendo Wii Remote with Unknown Extension" when it could not read the
+// extension: the Nunchuk was plugged in or out while connected, or the remote connected while the
+// game was booting. The remote blinks and sends nothing until it is turned off and on again.
+bool PortHasUnknownExtension(uint32_t port);
 
 // One frame of a Wii Remote in the units KPAD uses.
 struct KpadSample {

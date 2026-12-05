@@ -675,6 +675,13 @@ Kind KindForName(const char* name) {
     return Kind::Remote;
 }
 
+bool PortHasUnknownExtension(uint32_t port) {
+    if (port >= PAD_MAX_CONTROLLERS) return false;
+    SDL_Gamepad* gamepad = aurora::sdl::GetGamepadFromPlayerIndex(static_cast<int>(port));
+    return gamepad != nullptr && NameContains(aurora::sdl::GetGamepadName(gamepad), "Wii Remote") &&
+           NameContains(aurora::sdl::GetGamepadName(gamepad), "Unknown Extension");
+}
+
 // Kind of the SDL gamepad assigned to a game port, NotWii when empty.
 Kind KindForPort(uint32_t port) {
     if (port >= PAD_MAX_CONTROLLERS) return Kind::NotWii;
@@ -880,11 +887,24 @@ bool ReadKpadSample(uint32_t chan, KpadSample& sample) {
 
     if (kind == Kind::RemoteWithNunchuk) {
         sample.hasNunchuk = true;
-        if (aurora::sdl::GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) sample.hold |= kWpadC;
-        if (aurora::sdl::GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 0) sample.hold |= kWpadZ;
-        sample.stick[0] = static_cast<float>(aurora::sdl::GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX)) / 32767.0f;
+        // Read from the joystick: SDL's Wii driver sends the stick as axes 0 / 1, Z as axis 4 (full or
+        // minimum) and C as button 9 (HandleNunchuckButtonData), but on a remote with MotionPlus
+        // inside (RVL-CNT-01-TR) the gamepad mapping in use need not bind them: SDL_GamepadHasAxis
+        // (LEFTX) was false there and the stick read 0 (ral1009/NSMBWiicompiled, wiimote-native). The
+        // joystick numbers are the gamepad enum values, so this is the same input either way.
+        SDL_Joystick* joystick = aurora::sdl::GetGamepadJoystick(gamepad);
+        auto axis = [&](SDL_GamepadAxis a) -> Sint16 {
+            return joystick != nullptr ? aurora::sdl::GetJoystickAxis(joystick, static_cast<int>(a))
+                                       : aurora::sdl::GetGamepadAxis(gamepad, a);
+        };
+        const bool c = joystick != nullptr
+                           ? aurora::sdl::GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
+                           : aurora::sdl::GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+        if (c) sample.hold |= kWpadC;
+        if (axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 0) sample.hold |= kWpadZ;
+        sample.stick[0] = static_cast<float>(axis(SDL_GAMEPAD_AXIS_LEFTX)) / 32767.0f;
         // SDL's y grows downwards; KPAD's stick y is up-positive.
-        sample.stick[1] = -static_cast<float>(aurora::sdl::GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
+        sample.stick[1] = -static_cast<float>(axis(SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
         for (float& v : sample.stick) v = std::clamp(v, -1.0f, 1.0f);
         LastAcc& lastNunchuk = g_lastNunchukAcc[chan];
         if (ReadAccelAsKpad(gamepad, SDL_SENSOR_ACCEL_L, sample.nunchukAcc)) {

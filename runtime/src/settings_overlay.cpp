@@ -399,13 +399,18 @@ void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
     }
     if (ImGui::Checkbox("Use Wii Remotes / Wii U Pro Controllers", &g_wiiRemotesEnabled)) {
         RuntimeConfigFile::SetWiiRemotesEnabled(g_wiiRemotesEnabled);
+        // SDL watches the hint (RescanNow flips it the same way), so remotes come and go right away.
+        WiiRemoteInput::ConfigureSdlHints(g_wiiRemotesEnabled);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Takes effect on the next launch. Turn this off if you use a Mayflash DolphinBar.");
+        ImGui::SetTooltip("Applies right away. Turn this off if you use a Mayflash DolphinBar.");
     }
     ImGui::TextDisabled("Pairing: Windows Settings > Bluetooth > Add device, then press 1+2");
     ImGui::TextDisabled("(or the red SYNC button) on the remote. Leave the PIN empty.");
     ImGui::TextDisabled("A remote that was paired before also needs to be turned on with 1+2/SYNC.");
+    ImGui::TextDisabled("If a remote paired with an empty PIN won't come back after it turns off,");
+    ImGui::TextDisabled("re-pair it with a tool's Sync button (the PC's Bluetooth address as the PIN):");
+    ImGui::TextDisabled("then a button press reconnects it. Close that tool before playing.");
     if (ImGui::Checkbox("Keep scanning for Wii Remotes (like Dolphin's Continuous Scanning)",
                         &g_wiiContinuousScan)) {
         RuntimeConfigFile::SetWiiContinuousScanEnabled(g_wiiContinuousScan);
@@ -423,8 +428,7 @@ void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
                           "instead. Turn this off if the remote's speaker crackles or sounds distorted\n"
                           "(some Bluetooth adapters can't keep its sound stream steady). Applies right away.");
     }
-    // The driver hint is only read at launch, so a rescan after the user turned
-    // the setting off would still re-enumerate Wii devices in this session.
+    // No rescan while Wii controllers are turned off.
     ImGui::BeginDisabled(!g_wiiRemotesEnabled);
     if (ImGui::Button("Rescan now")) {
         WiiRemoteInput::RescanNow();
@@ -440,6 +444,12 @@ void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
 
     const WiiRemoteInput::Kind kind = WiiRemoteInput::KindForPort(selectedGamePort);
     ImGui::Text("Port %u: %s", static_cast<unsigned>(selectedGamePort + 1), WiiRemoteInput::KindLabel(kind));
+    if (WiiRemoteInput::PortHasUnknownExtension(selectedGamePort)) {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                           "The remote couldn't read its extension. Turn it off (hold POWER),");
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                           "plug the Nunchuk in firmly, then turn it on with 1+2.");
+    }
     if (kind == WiiRemoteInput::Kind::RemoteWithClassic) {
         WiiRemoteInput::KpadSample sample;
         if (WiiRemoteInput::ReadKpadSample(selectedGamePort, sample)) {
