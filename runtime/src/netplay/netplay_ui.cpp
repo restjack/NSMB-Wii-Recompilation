@@ -23,6 +23,7 @@
 #include "settings_overlay.h"
 #include "ui_text.h"
 #include "updater.h"
+#include "wiimote_sync_pair.h"
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
@@ -2149,9 +2150,18 @@ int GameplayBt() {
     return BtPassthrough::GetStatus().available ? kGameplayBase + 1 : -1;
 }
 
+// Pair Wii Remotes: the console's SYNC button while passthrough is in use; else, on Windows, pairing a
+// remote with Windows itself (wiimote_sync_pair.h), so the game's normal Bluetooth path gets it.
+bool PairWithWindows() {
+    return !BtPassthrough::GetStatus().active && WiimoteSyncPair::Supported();
+}
+
 int GameplayPair() {
     const BtPassthrough::Status bt = BtPassthrough::GetStatus();
-    return bt.available && bt.active ? kGameplayBase + 2 : -1;
+    if (bt.available && bt.active) {
+        return kGameplayBase + 2;
+    }
+    return PairWithWindows() ? (GameplayBt() > 0 ? kGameplayBase + 2 : kGameplayBase + 1) : -1;
 }
 
 int GameplayLast() {
@@ -2318,8 +2328,10 @@ void DrawGameplayTab(const Canvas& c) {
         rows.AddDropdown("Bluetooth Passthrough", UiText::Tr(BtModeLabel(RuntimeConfigFile::BluetoothPassthroughMode())),
                          btRow, 0.92f);
     }
+    const bool pairWithWindows = pairRow > 0 && PairWithWindows();
     if (pairRow > 0) {
-        rows.AddButton("Pair Wii Remotes", "Pair", pairRow, true);
+        rows.AddButton("Pair Wii Remotes",
+                       pairWithWindows && settings_overlay::WiiRemotePairingRunning() ? "Cancel" : "Pair", pairRow, true);
     }
     const bool pressed = g_powerUpGivenAt >= 0 && g_ui.frame - g_powerUpGivenAt < 180;
     const char* note = row == kGameplayTime    ? "The course timer stands still: take your time."
@@ -2327,6 +2339,8 @@ void DrawGameplayTab(const Canvas& c) {
                        : row == kGameplayFullSave ? "The world map's menu saves in full and play goes on, in place of Quick Save."
                        : row == kGameplayCheat ? "An on-screen button that gives you the Power-Up."
                        : row == btRow ? "Real Wii Remotes through a USB Bluetooth adapter, speaker included. Takes effect after a restart."
+                       : row == pairRow && pairWithWindows
+                           ? "Then press the red SYNC button under the battery cover. Once per remote."
                        : row == pairRow ? "Then press the red SYNC button on each Wii Remote."
                        : row == kGameplayPowerUp
                            ? (GameplayOptions::PowerUpWaiting() ? "P1 gets it once the game is on."
@@ -2334,9 +2348,14 @@ void DrawGameplayTab(const Canvas& c) {
                                                                 : "Left and right pick one; press it to give it to P1.")
                            : TabHelp();
     HelpLine(c, note);
-    if (btRow > 0 && (row == btRow || row == pairRow)) {
-        // Passthrough's state this run, over the help line: the adapter in use, or why it isn't.
-        const std::string status = bt.active ? TrWith("In use: %s", bt.adapter) : TrWith("Not in use: %s", bt.detail);
+    const std::string pairStatus = pairWithWindows ? settings_overlay::WiiRemotePairingStatus() : std::string();
+    if ((btRow > 0 && (row == btRow || (row == pairRow && !pairWithWindows))) ||
+        (row == pairRow && !pairStatus.empty())) {
+        // Passthrough's state this run, over the help line: the adapter in use, or why it isn't. For
+        // pairing with Windows, the pairing's latest line instead.
+        const std::string status = row == pairRow && pairWithWindows ? pairStatus
+                                   : bt.active ? TrWith("In use: %s", bt.adapter)
+                                               : TrWith("Not in use: %s", bt.detail);
         Assets& a = GetAssets();
         float size = 18.0f;
         if (GameLayout::FontReady(a.message.get())) {
@@ -3011,7 +3030,13 @@ void HandleSettingsInput(bool left, bool right, bool up, bool down, bool confirm
             return;
         }
         if (confirm && cursor > 0 && cursor == GameplayPair()) {
-            BtPassthrough::PressSyncButton();  // as the Wii's red SYNC button
+            if (!PairWithWindows()) {
+                BtPassthrough::PressSyncButton();  // as the Wii's red SYNC button
+            } else if (settings_overlay::WiiRemotePairingRunning()) {
+                settings_overlay::CancelWiiRemotePairing();
+            } else {
+                settings_overlay::StartWiiRemotePairing();
+            }
             return;
         }
         if (confirm && cursor == kGameplayTime) {

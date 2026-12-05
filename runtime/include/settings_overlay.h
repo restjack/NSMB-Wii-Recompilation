@@ -31,6 +31,12 @@ void SetFrameGraphSize(int percent, bool save) noexcept;
 // The Keybinds tab with a controller connected (Controller Bindings): its rows are the keyboard's
 // actions (Keybinds::Action), bound to that controller's buttons through the [controller] mapping.
 bool ControllerConnected() noexcept;
+// Pairing a Wii Remote with Windows on a background thread (wiimote_sync_pair.h), then rescanning so
+// the game takes it: the Gameplay tab's Pair Wii Remotes without passthrough, and the overlay's button.
+void StartWiiRemotePairing();
+void CancelWiiRemotePairing();
+bool WiiRemotePairingRunning();
+std::string WiiRemotePairingStatus();  // the latest line, "" before the first try
 std::string ControllerBindingLabel(int action);
 // The controller buttons (aurora's PAD native encoding) of the action's first binding: its button, else
 // its first combination's members; none without a controller. The button prompts show these.

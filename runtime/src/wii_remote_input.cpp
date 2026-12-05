@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -231,6 +232,9 @@ bool g_scanning = false;
 uint64_t g_driverOffSinceMs = 0;
 // When the current scan started (last Wii controller seen).
 uint64_t g_lostAtMs = 0;
+// Rescans asked for from another thread (RequestRescans), done by Poll() one at a time.
+std::atomic<int> g_rescansRequested{0};
+constexpr uint64_t kRequestedRescanGapMs = 1500;
 
 // Instance ids whose accelerometers have been switched on. SDL keeps sensors
 // off until asked and forgets that when the gamepad is closed, so a re-paired
@@ -617,6 +621,13 @@ void Poll() {
     if (g_driverOffSinceMs != 0) {
         return;
     }
+    // A remote just paired from the overlay: Windows only hands it to SDL on a re-enumeration, and its
+    // HID device takes a few seconds to appear, so a few rescans whether or not a remote is connected.
+    if (g_rescansRequested.load() > 0 && SDL_GetTicks() - g_lastScanMs >= kRequestedRescanGapMs) {
+        --g_rescansRequested;
+        RescanNow();
+        return;
+    }
     if (AnyWiiControllerConnected()) {
         if (g_scanning) {
             RT_LOG(RT_TAG_CONFIG) << "Wii Remote found after " << g_scanCount << " rescan(s)" << std::endl;
@@ -646,6 +657,10 @@ void Poll() {
         return;
     }
     RescanNow();
+}
+
+void RequestRescans(int count) {
+    g_rescansRequested.store(count);
 }
 
 // True while Poll() is looking for a remote.

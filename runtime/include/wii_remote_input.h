@@ -113,6 +113,9 @@ void HideRemotesFromPad(PADStatus* statuses, uint32_t count);
 void Poll();
 // Forces one re-enumeration right now (settings overlay "Rescan now").
 void RescanNow();
+// Asks Poll() for `count` rescans 1.5 s apart, connected remotes or not: a remote paired while the
+// game runs only reaches SDL on a re-enumeration. Safe to call from any thread.
+void RequestRescans(int count);
 // True while Poll() is looking for a remote (no Wii controller connected).
 bool IsScanning();
 // True where looking means periodic rescans; elsewhere Poll() waits for hotplug.
