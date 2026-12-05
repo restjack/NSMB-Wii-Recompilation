@@ -2,6 +2,7 @@
 #include "guest_interrupt_context.h"
 #include "hle_stubs.h"
 #include "memory.h"
+#include "runtime_config.h"
 #include "runtime_log.h"
 #include "hle/controller_status_contract.h"
 #include "wii_remote_input.h"
@@ -440,6 +441,21 @@ void SetUpRealSpeaker(uint32_t chan)
     SendReport(chan, {0x19, 0x00});  // unmuted
 }
 
+// Silences a real remote's speaker, as the console's "off" does.
+void TurnOffRealSpeaker(uint32_t chan)
+{
+    SendReport(chan, {0x19, 0x04});  // muted
+    SendReport(chan, {0x14, 0x00});  // speaker off
+}
+
+// Whether this channel's speaker sound goes to a real remote. With [controller]
+// wii_remote_speaker = false it never does: the sound plays on this device's speakers
+// instead (PlaysOnHost), as it does for a keyboard or controller player.
+bool UsesRealSpeaker(uint32_t chan)
+{
+    return WiiRemoteInput::HasRealRemote(chan) && RuntimeConfigFile::WiiRemoteSpeakerEnabled(true);
+}
+
 } // namespace
 
 bool WpadSpeaker::PlaysOnHost(uint32_t chan)
@@ -458,7 +474,7 @@ extern "C" int32_t WPADControlSpeaker_HLE(uint32_t chan, uint32_t command, uint3
         return WpadContract::kErrorBadChannel;
     }
     SpeakerChannel& speaker = g_speakers[chan];
-    const bool real = WiiRemoteInput::HasRealRemote(chan);
+    const bool real = UsesRealSpeaker(chan);
     speaker.real.store(real, std::memory_order_relaxed);
     if (command == kSpeakerOn || command == kSpeakerOff) {
         RT_LOGF(RT_TAG_AUDIO, "remote %u speaker %s (%s)\n", chan + 1, command == kSpeakerOn ? "on" : "off",
@@ -468,8 +484,7 @@ extern "C" int32_t WPADControlSpeaker_HLE(uint32_t chan, uint32_t command, uint3
     case kSpeakerOff:
         speaker.on.store(false, std::memory_order_relaxed);
         if (real) {
-            SendReport(chan, {0x19, 0x04});
-            SendReport(chan, {0x14, 0x00});
+            TurnOffRealSpeaker(chan);
         }
         break;
     case kSpeakerOn:
@@ -555,12 +570,16 @@ extern "C" int32_t WPADSendStreamData_HLE(uint32_t chan, uint32_t bufferPtr, uin
     if (!s_streamLogged.exchange(true, std::memory_order_relaxed)) {
         RT_LOGF(RT_TAG_AUDIO, "remote %u speaker: the game sends its first stream data\n", chan + 1);
     }
-    // A remote connected (or gone) since the game turned its speaker on: set it up, or hand its
-    // sound to this device's speakers.
-    const bool real = WiiRemoteInput::HasRealRemote(chan);
-    if (speaker.real.exchange(real, std::memory_order_relaxed) != real && real &&
+    // A remote connected (or gone), or the speaker setting changed, since the game turned its
+    // speaker on: set the remote up, or hand its sound to this device's speakers.
+    const bool real = UsesRealSpeaker(chan);
+    if (speaker.real.exchange(real, std::memory_order_relaxed) != real &&
         speaker.on.load(std::memory_order_relaxed)) {
-        SetUpRealSpeaker(chan);
+        if (real) {
+            SetUpRealSpeaker(chan);
+        } else if (WiiRemoteInput::HasRealRemote(chan)) {
+            TurnOffRealSpeaker(chan);  // switched off in the settings while playing
+        }
     }
     if (speaker.on.load(std::memory_order_relaxed) && real) {
         std::array<uint8_t, 22> report{0x18};

@@ -17,6 +17,10 @@ region = "E"
 display_name = "New Super Mario Bros. Wii (USA rev 1)"
 address_map_block = "E1"
 main_dol_sha256 = "6d755ec24c395fee600a856a85785e0e99c0b7ecb680d573a6cdd1aa6f7beee7"
+# Other retail USA rev 1 main.dols. 166eb6b7...: Redump-verified "Good dump" discs (issue #70 has
+# one): same size, sections and REL addresses as the pinned one, but main calls
+# DVDDiskCheck at 0x800C9FC8, which prelink_rels.py turns into the pinned dol's nop.
+main_dol_sha256_alt = ["166eb6b7cca21418e316a6cfbf1bfbf0a213eb8f6396d42126a1482bb764a955"]
 fst_size = 0x8B2C
 game_dir = "game"
 

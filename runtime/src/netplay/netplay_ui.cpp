@@ -23,6 +23,7 @@
 #include "settings_overlay.h"
 #include "ui_text.h"
 #include "updater.h"
+#include "wiimote_sync_pair.h"
 
 #include <imgui.h>
 #include <SDL3/SDL_events.h>
@@ -1967,12 +1968,14 @@ constexpr VolumeRow kVolumeRows[] = {
     {"Menu Sounds", "The menus' cursor, select and back sounds.", settings_overlay::Volume::MenuSounds},
 };
 constexpr int kVolumeRowCount = static_cast<int>(sizeof(kVolumeRows) / sizeof(kVolumeRows[0]));
-constexpr int kAudioLast = kVolumeRowCount;
-constexpr float kSliderX0 = kColX0, kSliderX1 = kColX1, kSliderH = 34.0f;
+// Under the sliders, Remote Speaker: the Wii Remote's own sounds on the remote (On) or on this device.
+constexpr int kAudioSpeaker = kVolumeRowCount + 1;
+constexpr int kAudioLast = kAudioSpeaker;
+constexpr float kSliderX0 = kColX0, kSliderX1 = kColX1, kSliderH = 34.0f, kVolumeStep = 44.0f;
 int g_dragSlider = -1;  // the row a finger or the mouse is dragging, or -1
 
 float VolumeRowY(int row) {
-    return 78.0f - 54.0f * row;
+    return 78.0f - kVolumeStep * row;
 }
 
 // A number in the Mario font (a slider's value), white like the pause window's title.
@@ -2003,7 +2006,7 @@ void DrawAudioTab(const Canvas& c) {
         for (int row = 0; row < kVolumeRowCount; ++row) {
             const ImVec2 at = ToScreen(c, kSliderX0, VolumeRowY(row));
             if (g_pointerNow.x >= start.x - reach && g_pointerNow.x <= end.x + reach &&
-                std::fabs(g_pointerNow.y - at.y) <= 27.0f * c.view.scale) {
+                std::fabs(g_pointerNow.y - at.y) <= kVolumeStep / 2 * c.view.scale) {
                 g_dragSlider = row;
                 g_ui.cursor = 1 + row;
             }
@@ -2033,10 +2036,18 @@ void DrawAudioTab(const Canvas& c) {
         if (selected) {
             ColumnCursor(c, y, kSliderH);
         }
-        AddHit(-10, y, 660, 56, 1 + row);
+        AddHit(-10, y, 660, kVolumeStep - 2, 1 + row);
     }
+    const float speakerY = VolumeRowY(kVolumeRowCount);
+    const bool speakerSelected = g_ui.cursor == kAudioSpeaker;
+    Text(c, "Remote Speaker", kLabelX, speakerY, 28, 0, speakerSelected ? 0xFFFFFFFFu : kLabelDim);
+    OnOff(c, kAudioSpeaker, speakerY, kSliderH, RuntimeConfigFile::WiiRemoteSpeakerEnabled(true), speakerSelected);
+    AddHit(kColX, speakerY, kColW + 6, kVolumeStep - 2, kAudioSpeaker);
     const int row = g_ui.cursor - 1;
-    HelpLine(c, row >= 0 && row < kVolumeRowCount ? kVolumeRows[row].note : TabHelp());
+    HelpLine(c, row >= 0 && row < kVolumeRowCount ? kVolumeRows[row].note
+                : g_ui.cursor == kAudioSpeaker
+                    ? "Off: the remote's sounds play on this PC. Turn it off if the remote lags or crackles."
+                    : TabHelp());
 }
 
 // The Language tab: the USA disc's three languages, and Italian, whose game text comes from a language
@@ -2142,16 +2153,25 @@ void DrawModsTab(const Canvas& c) {
 // play keeps the game's own rules. Then, where this build has it (Windows and Linux), Bluetooth
 // passthrough (bt_passthrough.h): its Auto / On / Off, and Pair Wii Remotes while it is in use. Cursor
 // rows: one each.
-constexpr int kGameplayTime = 1, kGameplayLives = 2, kGameplayPowerUp = 3;
-constexpr int kGameplayCheat = kTouchToggle ? 4 : -1, kGameplayBase = kTouchToggle ? 4 : 3;
+constexpr int kGameplayTime = 1, kGameplayLives = 2, kGameplayPowerUp = 3, kGameplayFullSave = 4;
+constexpr int kGameplayCheat = kTouchToggle ? 5 : -1, kGameplayBase = kTouchToggle ? 5 : 4;
 
 int GameplayBt() {
     return BtPassthrough::GetStatus().available ? kGameplayBase + 1 : -1;
 }
 
+// Pair Wii Remotes: the console's SYNC button while passthrough is in use; else, on Windows, pairing a
+// remote with Windows itself (wiimote_sync_pair.h), so the game's normal Bluetooth path gets it.
+bool PairWithWindows() {
+    return !BtPassthrough::GetStatus().active && WiimoteSyncPair::Supported();
+}
+
 int GameplayPair() {
     const BtPassthrough::Status bt = BtPassthrough::GetStatus();
-    return bt.available && bt.active ? kGameplayBase + 2 : -1;
+    if (bt.available && bt.active) {
+        return kGameplayBase + 2;
+    }
+    return PairWithWindows() ? (GameplayBt() > 0 ? kGameplayBase + 2 : kGameplayBase + 1) : -1;
 }
 
 int GameplayLast() {
@@ -2309,6 +2329,7 @@ void DrawGameplayTab(const Canvas& c) {
         AddHitEvent(kColX1 - kArrowW / 2, y, kArrowW + 8, rows.step - 2, kGameplayPowerUp, kEvRight);
         AddHit(kColX, y, kColW - 2 * kArrowW - 8, rows.step - 2, kGameplayPowerUp);
     }
+    rows.AddToggle("Full Save", RuntimeConfigFile::FullSave(), kGameplayFullSave);
     if (kGameplayCheat > 0) {
         rows.AddToggle("Cheat Button", RuntimeConfigFile::CheatButton(), kGameplayCheat);
     }
@@ -2317,14 +2338,19 @@ void DrawGameplayTab(const Canvas& c) {
         rows.AddDropdown("Bluetooth Passthrough", UiText::Tr(BtModeLabel(RuntimeConfigFile::BluetoothPassthroughMode())),
                          btRow, 0.92f);
     }
+    const bool pairWithWindows = pairRow > 0 && PairWithWindows();
     if (pairRow > 0) {
-        rows.AddButton("Pair Wii Remotes", "Pair", pairRow, true);
+        rows.AddButton("Pair Wii Remotes",
+                       pairWithWindows && settings_overlay::WiiRemotePairingRunning() ? "Cancel" : "Pair", pairRow, true);
     }
     const bool pressed = g_powerUpGivenAt >= 0 && g_ui.frame - g_powerUpGivenAt < 180;
     const char* note = row == kGameplayTime    ? "The course timer stands still: take your time."
                        : row == kGameplayLives ? "A miss costs no life."
+                       : row == kGameplayFullSave ? "The world map's menu saves in full and play goes on, in place of Quick Save."
                        : row == kGameplayCheat ? "An on-screen button that gives you the Power-Up."
                        : row == btRow ? "Real Wii Remotes through a USB Bluetooth adapter, speaker included. Takes effect after a restart."
+                       : row == pairRow && pairWithWindows
+                           ? "Then press the red SYNC button under the battery cover. Once per remote."
                        : row == pairRow ? "Then press the red SYNC button on each Wii Remote."
                        : row == kGameplayPowerUp
                            ? (GameplayOptions::PowerUpWaiting() ? "P1 gets it once the game is on."
@@ -2332,9 +2358,14 @@ void DrawGameplayTab(const Canvas& c) {
                                                                 : "Left and right pick one; press it to give it to P1.")
                            : TabHelp();
     HelpLine(c, note);
-    if (btRow > 0 && (row == btRow || row == pairRow)) {
-        // Passthrough's state this run, over the help line: the adapter in use, or why it isn't.
-        const std::string status = bt.active ? TrWith("In use: %s", bt.adapter) : TrWith("Not in use: %s", bt.detail);
+    const std::string pairStatus = pairWithWindows ? settings_overlay::WiiRemotePairingStatus() : std::string();
+    if ((btRow > 0 && (row == btRow || (row == pairRow && !pairWithWindows))) ||
+        (row == pairRow && !pairStatus.empty())) {
+        // Passthrough's state this run, over the help line: the adapter in use, or why it isn't. For
+        // pairing with Windows, the pairing's latest line instead.
+        const std::string status = row == pairRow && pairWithWindows ? pairStatus
+                                   : bt.active ? TrWith("In use: %s", bt.adapter)
+                                               : TrWith("Not in use: %s", bt.detail);
         Assets& a = GetAssets();
         float size = 18.0f;
         if (GameLayout::FontReady(a.message.get())) {
@@ -2991,6 +3022,8 @@ void HandleSettingsInput(bool left, bool right, bool up, bool down, bool confirm
             // Steps of 5, landing on a multiple of 5 from a dragged-in value like 37.
             const int next = left ? (now - 1) / 5 * 5 : (now + 5) / 5 * 5;
             settings_overlay::SetVolumePercent(which, next, true);
+        } else if ((confirm || left || right) && cursor == kAudioSpeaker) {
+            RuntimeConfigFile::SetWiiRemoteSpeakerEnabled(!RuntimeConfigFile::WiiRemoteSpeakerEnabled(true));
         }
         return;
     }
@@ -3009,7 +3042,13 @@ void HandleSettingsInput(bool left, bool right, bool up, bool down, bool confirm
             return;
         }
         if (confirm && cursor > 0 && cursor == GameplayPair()) {
-            BtPassthrough::PressSyncButton();  // as the Wii's red SYNC button
+            if (!PairWithWindows()) {
+                BtPassthrough::PressSyncButton();  // as the Wii's red SYNC button
+            } else if (settings_overlay::WiiRemotePairingRunning()) {
+                settings_overlay::CancelWiiRemotePairing();
+            } else {
+                settings_overlay::StartWiiRemotePairing();
+            }
             return;
         }
         if (confirm && cursor == kGameplayTime) {
@@ -3026,6 +3065,8 @@ void HandleSettingsInput(bool left, bool right, bool up, bool down, bool confirm
             RuntimeConfigFile::SetPowerUp(static_cast<uint32_t>(g_powerUpChoice));
         } else if (confirm && cursor == kGameplayPowerUp) {
             AskCheat(CheatAsk::PowerUp);
+        } else if ((confirm || left || right) && cursor == kGameplayFullSave) {
+            RuntimeConfigFile::SetFullSave(!RuntimeConfigFile::FullSave());
         } else if ((confirm || left || right) && cursor == kGameplayCheat) {
             RuntimeConfigFile::SetCheatButton(!RuntimeConfigFile::CheatButton());
         }

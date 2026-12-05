@@ -9,6 +9,7 @@
 #include <xxhash.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -113,6 +114,11 @@ struct HostMember {
     uint32_t nonce = 0;
     Clock::time_point lastHeard{};
     uint32_t rttMs = 0;
+    // The last few round trips: the worst of them sizes the input delay, so a jittery link isn't
+    // judged by one quick sample.
+    std::array<uint32_t, 8> rttRecent{};
+    size_t rttNext = 0;
+    uint32_t RttWorst() const { return *std::max_element(rttRecent.begin(), rttRecent.end()); }
     // Start: which chunks it has, and whether it stored everything.
     std::vector<bool> chunks;
     bool started = false;
@@ -566,6 +572,7 @@ void HostPacketLocked(State& s, const Netplay::Address& from, uint8_t type, uint
         }
         if (echo != 0 && NowMs() >= echo + echoDelay) {
             member->rttMs = NowMs() - echo - echoDelay;
+            member->rttRecent[member->rttNext++ % member->rttRecent.size()] = member->rttMs;
         }
         if (phase >= static_cast<uint8_t>(Phase::Starting)) {
             member->started = true;
@@ -1228,17 +1235,34 @@ void Start() {
     plan.sessionId = (static_cast<uint64_t>(random()) << 32) | random() | 1u;
     // Slots are handed out in join order; renumber so they are contiguous.
     std::sort(s.members.begin(), s.members.end(), [](const HostMember& a, const HostMember& b) { return a.slot < b.slot; });
-    uint32_t worstRtt = 0;
+    // Clients hear each other through the host, so between two clients the loop is both their
+    // round trips to the host: with 3 or 4 players, the worst two added up.
+    uint32_t worstRtt = 0, secondRtt = 0;
     for (size_t i = 0; i < s.members.size(); ++i) {
         s.members[i].slot = static_cast<uint8_t>(i + 1);
         s.members[i].chunks.assign((blob.size() + kChunk - 1) / kChunk, false);
         s.members[i].started = s.members[i].ready = false;
-        worstRtt = std::max(worstRtt, s.members[i].rttMs);
+        const uint32_t rtt = std::max(s.members[i].rttMs, s.members[i].RttWorst());
+        if (rtt > worstRtt) {
+            secondRtt = worstRtt;
+            worstRtt = rtt;
+        } else {
+            secondRtt = std::max(secondRtt, rtt);
+        }
     }
+    worstRtt += secondRtt;
     plan.players = static_cast<uint8_t>(1 + s.members.size());
     plan.localSlot = 0;
-    // Enough frames of input delay to cover half a round trip (clients' input goes through the host).
-    plan.inputDelay = std::clamp<uint32_t>((worstRtt / 2 + 12 + 16) / 17, 2, 8);
+    // Lockstep is a loop: a frame here needs the other side's input, which it sends only after its
+    // own frame, which needed ours. So D frames of delay on each side must cover a whole round trip
+    // plus about a frame on each side: 2 * D frames >= RTT + 2 frames, i.e. D >= RTT / 2 frames + 1.
+    // 12 ms of margin for jitter. 39 ms (over the internet) gives 3; a LAN's 1-5 ms gives 2.
+    // The host's Input Delay setting (Config.toml [netplay] input_delay), when set, wins.
+    const uint32_t autoDelay = (worstRtt + 12 + 33) / 34 + 1;
+    const uint32_t chosen = RuntimeConfigFile::NetplayInputDelay();
+    plan.inputDelay = std::clamp<uint32_t>(chosen != 0 ? chosen : autoDelay, 2, 8);
+    RT_LOGF(RT_TAG_RUNTIME, "netplay: input delay %u frames (%s; worst round trip %u ms)\n", plan.inputDelay,
+            chosen != 0 ? "set by the host" : "auto", worstRtt);
     plan.saveFile = s.saveFile;
     plan.names = {Netplay::DeviceName()};
     for (const auto& m : s.members) {

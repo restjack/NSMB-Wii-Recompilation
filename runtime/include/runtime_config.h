@@ -60,7 +60,9 @@ struct RuntimeUserConfig {
     std::optional<std::string> language;  // NSMBW: [game] language, "en" "es" "fr" (the USA disc's) or "it"
     std::optional<bool> noTimeLimit;      // NSMBW: [game] no_time_limit, the course timer stands still
     std::optional<bool> infiniteLives;    // NSMBW: [game] infinite_lives, a miss costs no life
+    std::optional<bool> fullSave;         // NSMBW: [game] full_save, the world map's + menu saves in full
     std::optional<uint32_t> powerUp;      // NSMBW: [game] power_up, the Power-Up picked (GameplayOptions)
+    std::optional<uint32_t> netplayInputDelay;  // [netplay] input_delay: 0 = Auto, else frames (2-8)
     std::optional<bool> cheatButton;      // NSMBW: [game] cheat_button, Android's on-screen Cheat button
     // NSMBW: [game] file1_character..file3_character, P1's character on each save file (the file
     // select's picker): 0 Mario, 1 Luigi, 2 Blue Toad, 3 Yellow Toad.
@@ -85,6 +87,10 @@ struct RuntimeUserConfig {
     // (Dolphin's "continuous scanning"), so a remote that dropped or was switched on
     // after launch shows up without restarting.
     std::optional<bool> wiiContinuousScan;
+    // [controller] wii_remote_speaker: whether the game's remote sounds play on a real Wii
+    // Remote's own speaker (true, the default) or on this device's speakers (false). Over
+    // some Bluetooth adapters the remote's speaker stream arrives unevenly and crackles.
+    std::optional<bool> wiiRemoteSpeaker;
     // NSMBW: [input] bluetooth_passthrough, "off" (the default until it's been tried on real hardware),
     // "auto" or "on". With a USB Bluetooth adapter this runtime can claim (on the WinUSB driver on Windows,
     // permitted on Linux), the game's own Wii Remote stack drives real Wii Remotes through it as on a Wii,
@@ -678,7 +684,9 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     }
     config.noTimeLimit = FindConfigValue<bool>(document, "game", "no_time_limit");
     config.infiniteLives = FindConfigValue<bool>(document, "game", "infinite_lives");
+    config.fullSave = FindConfigValue<bool>(document, "game", "full_save");
     config.powerUp = FindConfigUint(document, "game", "power_up");
+    config.netplayInputDelay = FindConfigUint(document, "netplay", "input_delay");
     config.cheatButton = FindConfigValue<bool>(document, "game", "cheat_button");
     for (size_t file = 0; file < config.fileCharacters.size(); ++file) {
         const std::string key = "file" + std::to_string(file + 1) + "_character";
@@ -709,6 +717,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         FindConfigValue<bool>(document, "audio", "attenuate_music_when_media_plays");
     config.wiiRemotes = FindConfigValue<bool>(document, "controller", "wii_remotes");
     config.wiiContinuousScan = FindConfigValue<bool>(document, "controller", "wii_continuous_scan");
+    config.wiiRemoteSpeaker = FindConfigValue<bool>(document, "controller", "wii_remote_speaker");
     if (auto value = FindConfigValue<std::string>(document, "input", "bluetooth_passthrough");
         value && (*value == "auto" || *value == "on" || *value == "off")) {
         config.bluetoothPassthrough = *value;
@@ -1007,6 +1016,17 @@ inline bool SetInfiniteLives(bool value) {
     return WriteSetting("game", "infinite_lives", value ? "true" : "false");
 }
 
+// The world map's + menu: Save (a full save, the game goes on) in place of Quick Save before the
+// final boss is beaten (hle/wm_full_save.cpp). On unless turned off.
+inline bool FullSave() {
+    return Get().fullSave.value_or(true);
+}
+
+inline bool SetFullSave(bool value) {
+    Mutable().fullSave = value;
+    return WriteSetting("game", "full_save", value ? "true" : "false");
+}
+
 // The Gameplay tab's Power-Up (the list in GameplayOptions); the Fire Flower until one is picked.
 inline uint32_t PowerUp() {
     return Get().powerUp.value_or(2);
@@ -1015,6 +1035,18 @@ inline uint32_t PowerUp() {
 inline bool SetPowerUp(uint32_t value) {
     Mutable().powerUp = value;
     return WriteSetting("game", "power_up", std::to_string(value));
+}
+
+// The input delay a room this device hosts plays with: 0 = Auto (from the players' round trips),
+// else that many frames, 2-8. Only the host's counts: it goes to everyone in the session plan.
+inline uint32_t NetplayInputDelay() {
+    const uint32_t value = Get().netplayInputDelay.value_or(0);
+    return value == 0 ? 0 : std::clamp<uint32_t>(value, 2, 8);
+}
+
+inline bool SetNetplayInputDelay(uint32_t value) {
+    Mutable().netplayInputDelay = value;
+    return WriteSetting("netplay", "input_delay", std::to_string(value));
 }
 
 inline bool CheatButton() {
@@ -1361,6 +1393,18 @@ inline bool WiiContinuousScanEnabled(bool fallback = false) {
 inline bool SetWiiContinuousScanEnabled(bool value) {
     Mutable().wiiContinuousScan = value;
     return WriteSetting("controller", "wii_continuous_scan", value ? "true" : "false");
+}
+
+// Whether remote sounds play on a real Wii Remote's speaker (true) or on this device's
+// speakers (false). Read on every speaker call, so a change applies right away.
+inline bool WiiRemoteSpeakerEnabled(bool fallback = true) {
+    return Get().wiiRemoteSpeaker.value_or(fallback);
+}
+
+// Persists the Wii Remote speaker switch.
+inline bool SetWiiRemoteSpeakerEnabled(bool value) {
+    Mutable().wiiRemoteSpeaker = value;
+    return WriteSetting("controller", "wii_remote_speaker", value ? "true" : "false");
 }
 
 // Bluetooth passthrough: "auto", "on" or "off" (bt_passthrough.h). Takes effect on the next start. Off by

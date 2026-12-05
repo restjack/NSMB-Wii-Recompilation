@@ -20,6 +20,7 @@
 #include <dolphin/gx/GXAurora.h>
 #include "runtime_log.h"
 #include "wii_remote_input.h"
+#include "wiimote_sync_pair.h"
 #include "abi_bridge.h"
 #include "det_clock.h"
 #include "guest_interrupt_context.h"
@@ -45,6 +46,7 @@
 #include <cstdio>
 #include <limits>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -351,6 +353,7 @@ void ApplyConfiguredMappings() {
 
 bool g_wiiRemotesEnabled = RuntimeConfigFile::WiiRemotesEnabled(true);
 bool g_wiiContinuousScan = RuntimeConfigFile::WiiContinuousScanEnabled(false);
+bool g_wiiRemoteSpeaker = RuntimeConfigFile::WiiRemoteSpeakerEnabled(true);
 
 // Accelerometer readout and zero-point calibration for a bare remote / remote + Nunchuk.
 void DrawWiiRemoteAccelerometer(uint32_t port) {
@@ -391,6 +394,75 @@ void DrawWiiRemoteAccelerometer(uint32_t port) {
     }
 }
 
+// "Pair a Wii Remote" (Windows): WiimoteSyncPair on a background thread, as each Bluetooth search
+// blocks for ~2.5 s. Then a few rescans, since Windows only hands a remote that connects after launch
+// to SDL on a re-enumeration: without them the game keeps the keyboard as player 1.
+struct WiiPairJob {
+    std::mutex mutex;
+    std::string status;
+    std::atomic<bool> running{false};
+    std::atomic<bool> cancel{false};
+};
+WiiPairJob g_wiiPair;
+
+void WiiPairStatus(const char* line, void*) {
+    RT_LOG(RT_TAG_CONFIG) << "Wii Remote pairing: " << line << std::endl;
+    std::lock_guard<std::mutex> lock(g_wiiPair.mutex);
+    g_wiiPair.status = line;
+}
+
+void StartWiiPairing() {
+    if (g_wiiPair.running.exchange(true)) {
+        return;
+    }
+    g_wiiPair.cancel = false;
+    std::thread([] {
+        std::vector<uint64_t> skip;  // remotes paired already stay as they are
+        for (const auto& r : WiimoteSyncPair::Paired()) {
+            skip.push_back(r.address);
+        }
+        WiimoteSyncPair::Remote paired;
+        const auto result = WiimoteSyncPair::PairOne(skip, 60000, g_wiiPair.cancel, WiiPairStatus, nullptr, paired);
+        if (result == WiimoteSyncPair::Result::Paired) {
+            WiiRemoteInput::RequestRescans(4);
+        } else if (result == WiimoteSyncPair::Result::Cancelled) {
+            WiiPairStatus("Cancelled.", nullptr);
+        }
+        g_wiiPair.running = false;
+    }).detach();
+}
+
+void DrawWiiRemotePairing() {
+    ImGui::SeparatorText("Pairing");
+    if (g_wiiPair.running) {
+        if (ImGui::Button("Cancel pairing")) {
+            g_wiiPair.cancel = true;
+        }
+    } else {
+        ImGui::BeginDisabled(!g_wiiRemotesEnabled);
+        if (ImGui::Button("Pair a Wii Remote")) {
+            StartWiiPairing();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("Then press the red SYNC button under the remote's battery cover.\n"
+                              "Paired this way, any button reconnects the remote later.\n"
+                              "Press it again for each other remote (up to four).");
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_wiiPair.mutex);
+        if (!g_wiiPair.status.empty()) {
+            ImGui::SameLine();
+            ImGui::TextWrapped("%s", g_wiiPair.status.c_str());
+        }
+    }
+    ImGui::TextDisabled("Click Pair, then press SYNC under the battery cover. Repeat for each remote.");
+    ImGui::TextDisabled("Best before starting the game: a remote turned on after launch needs");
+    ImGui::TextDisabled("Rescan now below, or Keep scanning on. Close WiitarThing, WiinUPro and Dolphin.");
+    ImGui::Separator();
+}
+
 // Wii Remotes (Bluetooth) menu: driver switch, pairing help, continuous scanning and the port's controller kind.
 void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
     if (!ImGui::BeginMenu("Wii Remotes (Bluetooth)")) {
@@ -398,13 +470,18 @@ void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
     }
     if (ImGui::Checkbox("Use Wii Remotes / Wii U Pro Controllers", &g_wiiRemotesEnabled)) {
         RuntimeConfigFile::SetWiiRemotesEnabled(g_wiiRemotesEnabled);
+        // SDL watches the hint (RescanNow flips it the same way), so remotes come and go right away.
+        WiiRemoteInput::ConfigureSdlHints(g_wiiRemotesEnabled);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Takes effect on the next launch. Turn this off if you use a Mayflash DolphinBar.");
+        ImGui::SetTooltip("Applies right away. Turn this off if you use a Mayflash DolphinBar.");
     }
-    ImGui::TextDisabled("Pairing: Windows Settings > Bluetooth > Add device, then press 1+2");
-    ImGui::TextDisabled("(or the red SYNC button) on the remote. Leave the PIN empty.");
-    ImGui::TextDisabled("A remote that was paired before also needs to be turned on with 1+2/SYNC.");
+    if (WiimoteSyncPair::Supported()) {
+        DrawWiiRemotePairing();
+    } else {
+        ImGui::TextDisabled("Pairing: your system's Bluetooth settings, then press 1+2");
+        ImGui::TextDisabled("(or the red SYNC button) on the remote.");
+    }
     if (ImGui::Checkbox("Keep scanning for Wii Remotes (like Dolphin's Continuous Scanning)",
                         &g_wiiContinuousScan)) {
         RuntimeConfigFile::SetWiiContinuousScanEnabled(g_wiiContinuousScan);
@@ -414,8 +491,16 @@ void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
                           "remote that dropped out (\"Communications with the controller have been\n"
                           "interrupted\") or was turned on after launch comes back by itself.");
     }
-    // The driver hint is only read at launch, so a rescan after the user turned
-    // the setting off would still re-enumerate Wii devices in this session.
+    g_wiiRemoteSpeaker = RuntimeConfigFile::WiiRemoteSpeakerEnabled(true);  // the Audio tab changes it too
+    if (ImGui::Checkbox("Play remote sounds on the Wii Remote's speaker", &g_wiiRemoteSpeaker)) {
+        RuntimeConfigFile::SetWiiRemoteSpeakerEnabled(g_wiiRemoteSpeaker);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Off: the sounds the game sends to the remote play on this computer's speakers\n"
+                          "instead. Turn this off if the remote's speaker crackles or sounds distorted\n"
+                          "(some Bluetooth adapters can't keep its sound stream steady). Applies right away.");
+    }
+    // No rescan while Wii controllers are turned off.
     ImGui::BeginDisabled(!g_wiiRemotesEnabled);
     if (ImGui::Button("Rescan now")) {
         WiiRemoteInput::RescanNow();
@@ -431,6 +516,12 @@ void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
 
     const WiiRemoteInput::Kind kind = WiiRemoteInput::KindForPort(selectedGamePort);
     ImGui::Text("Port %u: %s", static_cast<unsigned>(selectedGamePort + 1), WiiRemoteInput::KindLabel(kind));
+    if (WiiRemoteInput::PortHasUnknownExtension(selectedGamePort)) {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                           "The remote couldn't read its extension. Turn it off (hold POWER),");
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f),
+                           "plug the Nunchuk in firmly, then turn it on with 1+2.");
+    }
     if (kind == WiiRemoteInput::Kind::RemoteWithClassic) {
         WiiRemoteInput::KpadSample sample;
         if (WiiRemoteInput::ReadKpadSample(selectedGamePort, sample)) {
@@ -924,6 +1015,8 @@ void DrawControllerSettings() {
 
     ImGui::Separator();
     const uint32_t selectedGamePort = static_cast<uint32_t>(g_controllerPort);
+    // Above the keyboard's settings: a port on the keyboard is when a Wii Remote needs pairing.
+    DrawWiiRemoteSettings(selectedGamePort);
     if (DrawKeyboardSettings(selectedGamePort)) {
         return;
     }
@@ -937,7 +1030,6 @@ void DrawControllerSettings() {
     }
     ImGui::Separator();
     controller_mapping_wizard::DrawSetupList();
-    DrawWiiRemoteSettings(selectedGamePort);
     const uint32_t controllerCount = PADCount();
     if (controllerCount == 0) {
         ImGui::TextDisabled("No controller connected");
@@ -1210,6 +1302,22 @@ void DrawLanPlaySettings() {
     }
     ImGui::TextUnformatted("Rooms are found on your Wi-Fi by themselves, and over Tailscale through");
     ImGui::TextUnformatted("the devices in `tailscale status` and the ones below.");
+    ImGui::Separator();
+    // The host's choice goes to everyone when the room starts.
+    static const char* const kDelayNames[] = {"Auto", "2 frames", "3 frames", "4 frames", "5 frames",
+                                              "6 frames", "7 frames", "8 frames"};
+    const uint32_t delay = RuntimeConfigFile::NetplayInputDelay();
+    int delayIndex = delay == 0 ? 0 : static_cast<int>(delay) - 1;
+    ImGui::SetNextItemWidth(160.0f);
+    if (ImGui::Combo("Input delay (rooms you host)", &delayIndex, kDelayNames, IM_ARRAYSIZE(kDelayNames))) {
+        RuntimeConfigFile::SetNetplayInputDelay(delayIndex == 0 ? 0u : static_cast<uint32_t>(delayIndex + 1));
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Frames between pressing a button and it happening, in online play.\n"
+                          "Auto picks it from the players' ping when the room starts.\n"
+                          "If the game runs slow or stutters online, raise it by one.\n"
+                          "Lower feels snappier. Only the host's setting counts.");
+    }
     ImGui::Separator();
     ImGui::TextUnformatted("This PC (tell other players one of these):");
     for (const auto& address : ownAddresses) {
@@ -1819,6 +1927,23 @@ void ApplyInputBlockState() {
     InputBindings::SetInputBlocked(blocked);
 }
 } // namespace
+
+void StartWiiRemotePairing() {
+    StartWiiPairing();
+}
+
+void CancelWiiRemotePairing() {
+    g_wiiPair.cancel = true;
+}
+
+bool WiiRemotePairingRunning() {
+    return g_wiiPair.running;
+}
+
+std::string WiiRemotePairingStatus() {
+    std::lock_guard<std::mutex> lock(g_wiiPair.mutex);
+    return g_wiiPair.status;
+}
 
 void InitializeRuntimeSettings() noexcept {
     PAD_HLE_SetRumbleEnabled(g_rumbleEnabled);

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -231,6 +232,9 @@ bool g_scanning = false;
 uint64_t g_driverOffSinceMs = 0;
 // When the current scan started (last Wii controller seen).
 uint64_t g_lostAtMs = 0;
+// Rescans asked for from another thread (RequestRescans), done by Poll() one at a time.
+std::atomic<int> g_rescansRequested{0};
+constexpr uint64_t kRequestedRescanGapMs = 1500;
 
 // Instance ids whose accelerometers have been switched on. SDL keeps sensors
 // off until asked and forgets that when the gamepad is closed, so a re-paired
@@ -617,6 +621,13 @@ void Poll() {
     if (g_driverOffSinceMs != 0) {
         return;
     }
+    // A remote just paired from the overlay: Windows only hands it to SDL on a re-enumeration, and its
+    // HID device takes a few seconds to appear, so a few rescans whether or not a remote is connected.
+    if (g_rescansRequested.load() > 0 && SDL_GetTicks() - g_lastScanMs >= kRequestedRescanGapMs) {
+        --g_rescansRequested;
+        RescanNow();
+        return;
+    }
     if (AnyWiiControllerConnected()) {
         if (g_scanning) {
             RT_LOG(RT_TAG_CONFIG) << "Wii Remote found after " << g_scanCount << " rescan(s)" << std::endl;
@@ -648,6 +659,10 @@ void Poll() {
     RescanNow();
 }
 
+void RequestRescans(int count) {
+    g_rescansRequested.store(count);
+}
+
 // True while Poll() is looking for a remote.
 bool IsScanning() {
     return g_scanning;
@@ -673,6 +688,13 @@ Kind KindForName(const char* name) {
     if (NameContains(name, "Nunchuk")) return Kind::RemoteWithNunchuk;
     if (NameContains(name, "Classic Controller")) return Kind::RemoteWithClassic;
     return Kind::Remote;
+}
+
+bool PortHasUnknownExtension(uint32_t port) {
+    if (port >= PAD_MAX_CONTROLLERS) return false;
+    SDL_Gamepad* gamepad = aurora::sdl::GetGamepadFromPlayerIndex(static_cast<int>(port));
+    return gamepad != nullptr && NameContains(aurora::sdl::GetGamepadName(gamepad), "Wii Remote") &&
+           NameContains(aurora::sdl::GetGamepadName(gamepad), "Unknown Extension");
 }
 
 // Kind of the SDL gamepad assigned to a game port, NotWii when empty.
@@ -880,11 +902,24 @@ bool ReadKpadSample(uint32_t chan, KpadSample& sample) {
 
     if (kind == Kind::RemoteWithNunchuk) {
         sample.hasNunchuk = true;
-        if (aurora::sdl::GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) sample.hold |= kWpadC;
-        if (aurora::sdl::GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 0) sample.hold |= kWpadZ;
-        sample.stick[0] = static_cast<float>(aurora::sdl::GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX)) / 32767.0f;
+        // Read from the joystick: SDL's Wii driver sends the stick as axes 0 / 1, Z as axis 4 (full or
+        // minimum) and C as button 9 (HandleNunchuckButtonData), but on a remote with MotionPlus
+        // inside (RVL-CNT-01-TR) the gamepad mapping in use need not bind them: SDL_GamepadHasAxis
+        // (LEFTX) was false there and the stick read 0 (ral1009/NSMBWiicompiled, wiimote-native). The
+        // joystick numbers are the gamepad enum values, so this is the same input either way.
+        SDL_Joystick* joystick = aurora::sdl::GetGamepadJoystick(gamepad);
+        auto axis = [&](SDL_GamepadAxis a) -> Sint16 {
+            return joystick != nullptr ? aurora::sdl::GetJoystickAxis(joystick, static_cast<int>(a))
+                                       : aurora::sdl::GetGamepadAxis(gamepad, a);
+        };
+        const bool c = joystick != nullptr
+                           ? aurora::sdl::GetJoystickButton(joystick, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)
+                           : aurora::sdl::GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+        if (c) sample.hold |= kWpadC;
+        if (axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 0) sample.hold |= kWpadZ;
+        sample.stick[0] = static_cast<float>(axis(SDL_GAMEPAD_AXIS_LEFTX)) / 32767.0f;
         // SDL's y grows downwards; KPAD's stick y is up-positive.
-        sample.stick[1] = -static_cast<float>(aurora::sdl::GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
+        sample.stick[1] = -static_cast<float>(axis(SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
         for (float& v : sample.stick) v = std::clamp(v, -1.0f, 1.0f);
         LastAcc& lastNunchuk = g_lastNunchukAcc[chan];
         if (ReadAccelAsKpad(gamepad, SDL_SENSOR_ACCEL_L, sample.nunchukAcc)) {
