@@ -232,6 +232,14 @@ def build(dol_bytes, raws, va=None, canonical=None, log=print):
             sys.exit("p1_character's patch sites differ from E1's:\n  " + "\n  ".join(problems))
         log(f"p1_character: all {len(p1_character.patch_sites())} patch sites hold E1's instructions")
 
+    # Some retail USA rev 1 discs (main_dol_sha256_alt in variants.toml) call DVDDiskCheck, the BCA
+    # disc check, from main where the pinned dol has a nop. There is no drive to answer it, so the
+    # game OSFatals ("An error has occurred... EJECT") before the first frame. Nop it, as
+    # newer_prelink.py does for Newer. E1 only (va is None); a dol already holding the nop is untouched.
+    if va is None and patch_rd32(0x800C9FC8) == 0x4BF3C7B9:  # bl DVDDiskCheck
+        patch_wr32(0x800C9FC8, 0x60000000)
+        log("nopped main's DVDDiskCheck call at 0x800C9FC8 (retail disc check)")
+
     stub_base = align_up(end, 0x20)
     p1_stubs = p1_character.apply(patch_rd32, patch_wr32, stub_base, va=va)
     mem += bytes(stub_base - end) + p1_stubs
