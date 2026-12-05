@@ -85,6 +85,10 @@ struct RuntimeUserConfig {
     // (Dolphin's "continuous scanning"), so a remote that dropped or was switched on
     // after launch shows up without restarting.
     std::optional<bool> wiiContinuousScan;
+    // [controller] wii_remote_speaker: whether the game's remote sounds play on a real Wii
+    // Remote's own speaker (true, the default) or on this device's speakers (false). Over
+    // some Bluetooth adapters the remote's speaker stream arrives unevenly and crackles.
+    std::optional<bool> wiiRemoteSpeaker;
     // NSMBW: [input] bluetooth_passthrough, "off" (the default until it's been tried on real hardware),
     // "auto" or "on". With a USB Bluetooth adapter this runtime can claim (on the WinUSB driver on Windows,
     // permitted on Linux), the game's own Wii Remote stack drives real Wii Remotes through it as on a Wii,
@@ -709,6 +713,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
         FindConfigValue<bool>(document, "audio", "attenuate_music_when_media_plays");
     config.wiiRemotes = FindConfigValue<bool>(document, "controller", "wii_remotes");
     config.wiiContinuousScan = FindConfigValue<bool>(document, "controller", "wii_continuous_scan");
+    config.wiiRemoteSpeaker = FindConfigValue<bool>(document, "controller", "wii_remote_speaker");
     if (auto value = FindConfigValue<std::string>(document, "input", "bluetooth_passthrough");
         value && (*value == "auto" || *value == "on" || *value == "off")) {
         config.bluetoothPassthrough = *value;
@@ -1361,6 +1366,18 @@ inline bool WiiContinuousScanEnabled(bool fallback = false) {
 inline bool SetWiiContinuousScanEnabled(bool value) {
     Mutable().wiiContinuousScan = value;
     return WriteSetting("controller", "wii_continuous_scan", value ? "true" : "false");
+}
+
+// Whether remote sounds play on a real Wii Remote's speaker (true) or on this device's
+// speakers (false). Read on every speaker call, so a change applies right away.
+inline bool WiiRemoteSpeakerEnabled(bool fallback = true) {
+    return Get().wiiRemoteSpeaker.value_or(fallback);
+}
+
+// Persists the Wii Remote speaker switch.
+inline bool SetWiiRemoteSpeakerEnabled(bool value) {
+    Mutable().wiiRemoteSpeaker = value;
+    return WriteSetting("controller", "wii_remote_speaker", value ? "true" : "false");
 }
 
 // Bluetooth passthrough: "auto", "on" or "off" (bt_passthrough.h). Takes effect on the next start. Off by

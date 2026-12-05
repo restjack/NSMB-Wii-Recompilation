@@ -351,6 +351,7 @@ void ApplyConfiguredMappings() {
 
 bool g_wiiRemotesEnabled = RuntimeConfigFile::WiiRemotesEnabled(true);
 bool g_wiiContinuousScan = RuntimeConfigFile::WiiContinuousScanEnabled(false);
+bool g_wiiRemoteSpeaker = RuntimeConfigFile::WiiRemoteSpeakerEnabled(true);
 
 // Accelerometer readout and zero-point calibration for a bare remote / remote + Nunchuk.
 void DrawWiiRemoteAccelerometer(uint32_t port) {
@@ -413,6 +414,14 @@ void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
         ImGui::SetTooltip("While no Wii controller is connected, re-check Bluetooth every 2 seconds so a\n"
                           "remote that dropped out (\"Communications with the controller have been\n"
                           "interrupted\") or was turned on after launch comes back by itself.");
+    }
+    if (ImGui::Checkbox("Play remote sounds on the Wii Remote's speaker", &g_wiiRemoteSpeaker)) {
+        RuntimeConfigFile::SetWiiRemoteSpeakerEnabled(g_wiiRemoteSpeaker);
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Off: the sounds the game sends to the remote play on this computer's speakers\n"
+                          "instead. Turn this off if the remote's speaker crackles or sounds distorted\n"
+                          "(some Bluetooth adapters can't keep its sound stream steady). Applies right away.");
     }
     // The driver hint is only read at launch, so a rescan after the user turned
     // the setting off would still re-enumerate Wii devices in this session.
