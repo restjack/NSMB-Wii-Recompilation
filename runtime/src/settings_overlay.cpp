@@ -491,6 +491,7 @@ void DrawWiiRemoteSettings(uint32_t selectedGamePort) {
                           "remote that dropped out (\"Communications with the controller have been\n"
                           "interrupted\") or was turned on after launch comes back by itself.");
     }
+    g_wiiRemoteSpeaker = RuntimeConfigFile::WiiRemoteSpeakerEnabled(true);  // the Audio tab changes it too
     if (ImGui::Checkbox("Play remote sounds on the Wii Remote's speaker", &g_wiiRemoteSpeaker)) {
         RuntimeConfigFile::SetWiiRemoteSpeakerEnabled(g_wiiRemoteSpeaker);
     }

@@ -1968,12 +1968,14 @@ constexpr VolumeRow kVolumeRows[] = {
     {"Menu Sounds", "The menus' cursor, select and back sounds.", settings_overlay::Volume::MenuSounds},
 };
 constexpr int kVolumeRowCount = static_cast<int>(sizeof(kVolumeRows) / sizeof(kVolumeRows[0]));
-constexpr int kAudioLast = kVolumeRowCount;
-constexpr float kSliderX0 = kColX0, kSliderX1 = kColX1, kSliderH = 34.0f;
+// Under the sliders, Remote Speaker: the Wii Remote's own sounds on the remote (On) or on this device.
+constexpr int kAudioSpeaker = kVolumeRowCount + 1;
+constexpr int kAudioLast = kAudioSpeaker;
+constexpr float kSliderX0 = kColX0, kSliderX1 = kColX1, kSliderH = 34.0f, kVolumeStep = 44.0f;
 int g_dragSlider = -1;  // the row a finger or the mouse is dragging, or -1
 
 float VolumeRowY(int row) {
-    return 78.0f - 54.0f * row;
+    return 78.0f - kVolumeStep * row;
 }
 
 // A number in the Mario font (a slider's value), white like the pause window's title.
@@ -2004,7 +2006,7 @@ void DrawAudioTab(const Canvas& c) {
         for (int row = 0; row < kVolumeRowCount; ++row) {
             const ImVec2 at = ToScreen(c, kSliderX0, VolumeRowY(row));
             if (g_pointerNow.x >= start.x - reach && g_pointerNow.x <= end.x + reach &&
-                std::fabs(g_pointerNow.y - at.y) <= 27.0f * c.view.scale) {
+                std::fabs(g_pointerNow.y - at.y) <= kVolumeStep / 2 * c.view.scale) {
                 g_dragSlider = row;
                 g_ui.cursor = 1 + row;
             }
@@ -2034,10 +2036,18 @@ void DrawAudioTab(const Canvas& c) {
         if (selected) {
             ColumnCursor(c, y, kSliderH);
         }
-        AddHit(-10, y, 660, 56, 1 + row);
+        AddHit(-10, y, 660, kVolumeStep - 2, 1 + row);
     }
+    const float speakerY = VolumeRowY(kVolumeRowCount);
+    const bool speakerSelected = g_ui.cursor == kAudioSpeaker;
+    Text(c, "Remote Speaker", kLabelX, speakerY, 28, 0, speakerSelected ? 0xFFFFFFFFu : kLabelDim);
+    OnOff(c, kAudioSpeaker, speakerY, kSliderH, RuntimeConfigFile::WiiRemoteSpeakerEnabled(true), speakerSelected);
+    AddHit(kColX, speakerY, kColW + 6, kVolumeStep - 2, kAudioSpeaker);
     const int row = g_ui.cursor - 1;
-    HelpLine(c, row >= 0 && row < kVolumeRowCount ? kVolumeRows[row].note : TabHelp());
+    HelpLine(c, row >= 0 && row < kVolumeRowCount ? kVolumeRows[row].note
+                : g_ui.cursor == kAudioSpeaker
+                    ? "Off: the remote's sounds play on this PC. Turn it off if the remote lags or crackles."
+                    : TabHelp());
 }
 
 // The Language tab: the USA disc's three languages, and Italian, whose game text comes from a language
@@ -3012,6 +3022,8 @@ void HandleSettingsInput(bool left, bool right, bool up, bool down, bool confirm
             // Steps of 5, landing on a multiple of 5 from a dragged-in value like 37.
             const int next = left ? (now - 1) / 5 * 5 : (now + 5) / 5 * 5;
             settings_overlay::SetVolumePercent(which, next, true);
+        } else if ((confirm || left || right) && cursor == kAudioSpeaker) {
+            RuntimeConfigFile::SetWiiRemoteSpeakerEnabled(!RuntimeConfigFile::WiiRemoteSpeakerEnabled(true));
         }
         return;
     }
