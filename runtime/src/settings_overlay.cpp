@@ -1303,6 +1303,22 @@ void DrawLanPlaySettings() {
     ImGui::TextUnformatted("Rooms are found on your Wi-Fi by themselves, and over Tailscale through");
     ImGui::TextUnformatted("the devices in `tailscale status` and the ones below.");
     ImGui::Separator();
+    // The host's choice goes to everyone when the room starts.
+    static const char* const kDelayNames[] = {"Auto", "2 frames", "3 frames", "4 frames", "5 frames",
+                                              "6 frames", "7 frames", "8 frames"};
+    const uint32_t delay = RuntimeConfigFile::NetplayInputDelay();
+    int delayIndex = delay == 0 ? 0 : static_cast<int>(delay) - 1;
+    ImGui::SetNextItemWidth(160.0f);
+    if (ImGui::Combo("Input delay (rooms you host)", &delayIndex, kDelayNames, IM_ARRAYSIZE(kDelayNames))) {
+        RuntimeConfigFile::SetNetplayInputDelay(delayIndex == 0 ? 0u : static_cast<uint32_t>(delayIndex + 1));
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Frames between pressing a button and it happening, in online play.\n"
+                          "Auto picks it from the players' ping when the room starts.\n"
+                          "If the game runs slow or stutters online, raise it by one.\n"
+                          "Lower feels snappier. Only the host's setting counts.");
+    }
+    ImGui::Separator();
     ImGui::TextUnformatted("This PC (tell other players one of these):");
     for (const auto& address : ownAddresses) {
         ImGui::BulletText("%s%s", address.c_str(), address.rfind("100.", 0) == 0 ? "  (Tailscale)" : "");

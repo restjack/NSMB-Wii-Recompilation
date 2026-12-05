@@ -62,6 +62,7 @@ struct RuntimeUserConfig {
     std::optional<bool> infiniteLives;    // NSMBW: [game] infinite_lives, a miss costs no life
     std::optional<bool> fullSave;         // NSMBW: [game] full_save, the world map's + menu saves in full
     std::optional<uint32_t> powerUp;      // NSMBW: [game] power_up, the Power-Up picked (GameplayOptions)
+    std::optional<uint32_t> netplayInputDelay;  // [netplay] input_delay: 0 = Auto, else frames (2-8)
     std::optional<bool> cheatButton;      // NSMBW: [game] cheat_button, Android's on-screen Cheat button
     // NSMBW: [game] file1_character..file3_character, P1's character on each save file (the file
     // select's picker): 0 Mario, 1 Luigi, 2 Blue Toad, 3 Yellow Toad.
@@ -685,6 +686,7 @@ inline RuntimeUserConfig ParseConfigDocument(const toml::value& document) {
     config.infiniteLives = FindConfigValue<bool>(document, "game", "infinite_lives");
     config.fullSave = FindConfigValue<bool>(document, "game", "full_save");
     config.powerUp = FindConfigUint(document, "game", "power_up");
+    config.netplayInputDelay = FindConfigUint(document, "netplay", "input_delay");
     config.cheatButton = FindConfigValue<bool>(document, "game", "cheat_button");
     for (size_t file = 0; file < config.fileCharacters.size(); ++file) {
         const std::string key = "file" + std::to_string(file + 1) + "_character";
@@ -1033,6 +1035,18 @@ inline uint32_t PowerUp() {
 inline bool SetPowerUp(uint32_t value) {
     Mutable().powerUp = value;
     return WriteSetting("game", "power_up", std::to_string(value));
+}
+
+// The input delay a room this device hosts plays with: 0 = Auto (from the players' round trips),
+// else that many frames, 2-8. Only the host's counts: it goes to everyone in the session plan.
+inline uint32_t NetplayInputDelay() {
+    const uint32_t value = Get().netplayInputDelay.value_or(0);
+    return value == 0 ? 0 : std::clamp<uint32_t>(value, 2, 8);
+}
+
+inline bool SetNetplayInputDelay(uint32_t value) {
+    Mutable().netplayInputDelay = value;
+    return WriteSetting("netplay", "input_delay", std::to_string(value));
 }
 
 inline bool CheatButton() {
